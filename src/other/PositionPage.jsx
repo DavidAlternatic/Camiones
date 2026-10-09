@@ -218,6 +218,10 @@ const PositionPage = () => {
         <Container maxWidth="sm">
           {item && (
             <>
+              {/* Hueco para la barra "Actividad de hoy" (la rellena index.html) */}
+              <Paper className={classes.section}>
+                <div id="tacho-tl-slot" data-device-id={item.deviceId} />
+              </Paper>
               <Section title="Estado del camión">
                 <Row label="Actividad del conductor">
                   {activity ? (

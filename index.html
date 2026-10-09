@@ -197,6 +197,10 @@
         border: none; border-bottom: 1px solid #e6e8ef; border-radius: 0;
         box-shadow: none; padding: 8px 14px 4px;
       }
+      /* Dentro de la página de detalles (/position/:id) */
+      #tacho-tl.inpage { padding: 12px 16px 6px; border-bottom: none; }
+      #tacho-tl.inpage .tl-track { height: 28px; }
+      #tacho-tl.inpage .tl-ticks { font-size: 11px; }
       .tl-head {
         display: flex; align-items: center; justify-content: space-between;
         gap: 8px; flex-wrap: wrap; margin-bottom: 7px;
@@ -508,6 +512,7 @@
               T.posData[p.deviceId]    = p;
               appendHistory(p);
               if (T.selectedId === p.deviceId) updatePopup(p.deviceId);
+              else if (tlTarget() === p.deviceId) renderTimeline(p.deviceId);
             });
           } catch(_) {}
         });
@@ -658,6 +663,7 @@
           T.hist[id] = { failedAt: Date.now() };
         }
         if (T.selectedId === id) updatePopup(id);
+        else if (tlTarget() === id) renderTimeline(id);
       }
 
       // Cada posición mantiene su estado hasta la siguiente (la última,
@@ -776,15 +782,31 @@
             .then(r => r.ok ? r.text() : '')
             .then(a => { T.addresses[key] = a.trim() || `${lat.toFixed(5)}, ${lon.toFixed(5)}`; })
             .catch(() => { T.addresses[key] = `${lat.toFixed(5)}, ${lon.toFixed(5)}`; })
-            .finally(() => { if (T.selectedId != null) renderTimeline(T.selectedId); });
+            .finally(refreshTimeline);
         }
         return 'Obteniendo dirección…';
       }
 
+      // Camión cuya actividad se muestra: el de la página de detalles si
+      // estamos en ella; si no, el seleccionado en el mapa.
+      const TL_EL = document.getElementById('tacho-tl');
+      const tlQ = (sel) => TL_EL.querySelector(sel);
+      function tlSlot() { return document.getElementById('tacho-tl-slot'); }
+      function tlTarget() {
+        const slot = tlSlot();
+        if (slot?.dataset.deviceId) return Number(slot.dataset.deviceId);
+        return T.selectedId;
+      }
+      function refreshTimeline() {
+        const id = tlTarget();
+        if (id != null) renderTimeline(id);
+      }
+
       function renderTimeline(id) {
-        const track = document.getElementById('tl-track');
-        const ticks = document.getElementById('tl-ticks');
+        const track = tlQ('#tl-track');
+        const ticks = tlQ('#tl-ticks');
         if (!track) return;
+        loadHistory(id);
 
         const h = T.hist[id];
         if (!h?.ok) {
@@ -834,7 +856,7 @@
       }
 
       function renderSummary() {
-        const box = document.getElementById('tl-sum');
+        const box = tlQ('#tl-sum');
         const g = (T.tlSegs || []).find(x => x.start === T.tlSel);
         if (!g) { box.hidden = true; T.tlSel = null; return; }
 
@@ -886,9 +908,8 @@
         box.hidden = false;
 
         // En modo flotante, colocar el resumen sobre el tramo pulsado
-        const tl = document.getElementById('tacho-tl');
-        if (!tl.classList.contains('embedded')) {
-          const track = document.getElementById('tl-track');
+        if (!TL_EL.classList.contains('embedded')) {
+          const track = tlQ('#tl-track');
           const W = track.offsetWidth, bw = box.offsetWidth;
           const { from, span } = T.tlRange;
           const mid = ((Math.max(g.start, from) + g.end) / 2 - from) / span * W;
@@ -898,35 +919,42 @@
         }
       }
 
-      window.tachoTlClose = () => { T.tlSel = null; if (T.selectedId != null) renderTimeline(T.selectedId); };
+      window.tachoTlClose = () => { T.tlSel = null; refreshTimeline(); };
 
-      document.getElementById('tl-track').addEventListener('click', (e) => {
+      tlQ('#tl-track').addEventListener('click', (e) => {
         const el = e.target.closest('.tl-seg');
         if (!el) return;
         const g = T.tlSegs[Number(el.dataset.i)];
         T.tlSel = (g && T.tlSel !== g.start) ? g.start : null;   // segundo click = cerrar
-        renderTimeline(T.selectedId);
+        refreshTimeline();
       });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && T.tlSel != null) tachoTlClose(); });
 
       // Refrescar el tramo en curso aunque no lleguen posiciones
-      setInterval(() => { if (T.selectedId != null) renderTimeline(T.selectedId); }, 30000);
+      setInterval(refreshTimeline, 30000);
 
+      // Página de detalles: la barra va en el hueco que deja PositionPage.
       // Pantalla ancha: barra flotante abajo, entre la lista y el popup.
       // Pantalla estrecha: no hay sitio, así que va dentro del popup.
       const tlWide = window.matchMedia('(min-width: 1200px)');
-      function placeTimeline() {
-        const tl = document.getElementById('tacho-tl');
-        if (tlWide.matches) {
-          tl.classList.remove('embedded');
-          document.body.appendChild(tl);
-        } else {
-          tl.classList.add('embedded');
-          document.getElementById('tp-alerts').after(tl);
-        }
-        if (T.selectedId != null) renderTimeline(T.selectedId);
+      let tlPlace = null;
+      function placeTimeline(force) {
+        const slot = tlSlot();
+        const where = slot ? `slot:${slot.dataset.deviceId}` : tlWide.matches ? 'float' : 'popup';
+        if (where === tlPlace && TL_EL.isConnected && force !== true) return;
+        if (where !== tlPlace) T.tlSel = null;
+        tlPlace = where;
+        TL_EL.classList.toggle('inpage', !!slot);
+        TL_EL.classList.toggle('embedded', where !== 'float');
+        if (slot) slot.appendChild(TL_EL);
+        else if (where === 'float') document.body.appendChild(TL_EL);
+        else document.getElementById('tp-alerts').after(TL_EL);
+        refreshTimeline();
       }
-      tlWide.addEventListener('change', placeTimeline);
+      tlWide.addEventListener('change', () => placeTimeline(true));
+      // React crea y quita el hueco al entrar y salir de la página
+      new MutationObserver(() => placeTimeline())
+        .observe(document.body, { childList: true, subtree: true });
       placeTimeline();
 
       // ── Abrir y actualizar popup ───────────────────────────────
@@ -935,7 +963,7 @@
         T.dismissedId = null;      // reabierto: descarte anulado
         T.tlSel = null;
         updatePopup(id);
-        document.getElementById('tacho-tl').classList.add('visible');
+        TL_EL.classList.add('visible');
         document.getElementById('tacho-popup').classList.add('visible');
       }
 
@@ -1036,7 +1064,7 @@
             .forEach(k => setVal(k, txt, ''));
         }
 
-        renderTimeline(id);
+        refreshTimeline();
 
         // ── Footer ──
         set('tp-upd', new Date().toLocaleTimeString('es-ES'));
@@ -1085,7 +1113,7 @@
 
       window.tachoClose = () => {
         document.getElementById('tacho-popup').classList.remove('visible');
-        document.getElementById('tacho-tl').classList.remove('visible');
+        TL_EL.classList.remove('visible');
         T.tlSel = null;
         T.dismissedId = T.selectedId;   // recordar qué se cerró
         T.selectedId  = null;
