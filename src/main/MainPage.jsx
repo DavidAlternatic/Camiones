@@ -102,6 +102,12 @@ const MainPage = () => {
     }
   }, [desktop, mapOnSelect, selectedDeviceId]);
 
+  // Avisa a la barra de actividad (index.html) de que la lista está plegada
+  useEffect(() => {
+    document.body.classList.toggle('devices-collapsed', desktop && !devicesOpen);
+    return () => document.body.classList.remove('devices-collapsed');
+  }, [desktop, devicesOpen]);
+
   useFilter(
     keyword,
     filter,
@@ -160,7 +166,7 @@ const MainPage = () => {
           </Paper>
         </div>
         {desktop && (
-          <div className={classes.footer}>
+          <div className={`${classes.footer} main-footer`}>
             <BottomMenu />
           </div>
         )}

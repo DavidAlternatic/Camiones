@@ -227,10 +227,6 @@
       .tl-seg:hover { filter: brightness(1.12); }
       .tl-seg.sel { box-shadow: inset 0 0 0 2px #1a1d27; z-index: 2; }
       .tl-seg.open { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,.22) 0 5px, transparent 5px 10px) !important; }
-      .tl-now {
-        position: absolute; top: -2px; bottom: -2px; width: 2px;
-        background: #dc2626; z-index: 3; pointer-events: none;
-      }
       .tl-rest      { background-color: #16a34a; }
       .tl-driving   { background-color: #2563eb; }
       .tl-work      { background-color: #d97706; }
@@ -238,7 +234,12 @@
       .tl-ticks { position: relative; height: 15px; font-size: 10px; color: #64748b; }
       .tl-ticks span { position: absolute; top: 2px; transform: translateX(-50%); }
       .tl-ticks span:first-child { transform: none; }
-      .tl-ticks span:last-child  { transform: translateX(-100%); }
+      .tl-ticks span:last-child  { transform: translateX(-100%); font-weight: 600; color: #dc2626; }
+      /* Lista de dispositivos plegada: la barra ocupa también ese hueco
+         (la clase la pone MainPage). El menú inferior de Traccar se oculta
+         mientras tanto; vuelve al desplegar la lista. */
+      body.devices-collapsed #tacho-tl.visible:not(.embedded) { left: 12px; }
+      body.devices-collapsed:has(#tacho-tl.visible:not(.embedded)) .main-footer { display: none; }
 
       /* Resumen del tramo pulsado */
       .tl-sum {
@@ -707,7 +708,6 @@
         work:      { label: 'Trabajo',    color: '#d97706' },
         available: { label: 'Disponible', color: '#94a3b8' },
       };
-      const DAY_MS = 86400000;
       // Tramos más cortos que esto no se dibujan aparte: se absorben en el
       // tramo anterior y se listan en su resumen como "cambios breves".
       const TL_MIN_MS = 60000;
@@ -785,23 +785,37 @@
         const track = document.getElementById('tl-track');
         const ticks = document.getElementById('tl-ticks');
         if (!track) return;
-        if (!ticks.childElementCount) {
-          for (let hr = 0; hr <= 24; hr += 3)
-            ticks.insertAdjacentHTML('beforeend',
-              `<span style="left:${hr / 24 * 100}%">${String(hr).padStart(2,'0')}:00</span>`);
-        }
 
         const h = T.hist[id];
         if (!h?.ok) {
           track.innerHTML = `<div class="tl-msg">${h?.loading ? 'Cargando actividad…' : 'Sin datos de actividad'}</div>`;
+          ticks.innerHTML = '';
           T.tlSegs = [];
           renderSummary();
           return;
         }
         const day = startOfToday(), now = Date.now();
-        const pct = (ms) => Math.min(100, Math.max(0, (ms - day) / DAY_MS * 100));
         const segs = tlSegments(h.pts);
         T.tlSegs = segs;
+        // La escala solo cubre el tiempo registrado: desde las 00:00 (o el
+        // primer dato de hoy) hasta ahora. Así los tramos ocupan toda la barra.
+        const from = segs.length ? Math.max(day, segs[0].start) : day;
+        const span = Math.max(60000, now - from);
+        T.tlRange = { from, span };
+        const pct = (ms) => Math.min(100, Math.max(0, (ms - from) / span * 100));
+
+        // Horas en punto como marcas, con un paso que no las amontone
+        const HR = 3600000;
+        const step = [1, 2, 3, 4, 6].find(n => span / (n * HR) <= 8) ?? 6;
+        let tk = `<span style="left:0">${fmtHour(from)}</span>`;
+        for (let t = Math.ceil(from / HR) * HR; t < now; t += HR) {
+          const hr = new Date(t).getHours();
+          const p = pct(t);
+          if (hr % step || p < 7 || p > 88) continue;
+          tk += `<span style="left:${p}%">${String(hr).padStart(2,'0')}:00</span>`;
+        }
+        tk += `<span style="left:100%">Ahora ${fmtHour(now)}</span>`;
+        ticks.innerHTML = tk;
 
         let html = '';
         segs.forEach((g, i) => {
@@ -815,7 +829,6 @@
             if (b.end > day) html += `<div class="tl-blip" style="left:${pct(b.start)}%"></div>`;
         });
         if (!segs.length) html = '<div class="tl-msg">Sin actividad registrada hoy</div>';
-        html += `<div class="tl-now" style="left:calc(${pct(now)}% - 1px)"></div>`;
         track.innerHTML = html;
         renderSummary();
       }
@@ -877,8 +890,8 @@
         if (!tl.classList.contains('embedded')) {
           const track = document.getElementById('tl-track');
           const W = track.offsetWidth, bw = box.offsetWidth;
-          const day = startOfToday();
-          const mid = ((Math.max(g.start, day) + g.end) / 2 - day) / DAY_MS * W;
+          const { from, span } = T.tlRange;
+          const mid = ((Math.max(g.start, from) + g.end) / 2 - from) / span * W;
           box.style.left = `${14 + Math.min(Math.max(0, mid - bw / 2), Math.max(0, W - bw))}px`;
         } else {
           box.style.left = '';
