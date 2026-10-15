@@ -1209,5 +1209,409 @@
     </script>
 
     <script type="module" src="/src/index.jsx" onerror="alert('Loading error.')"></script>
+  <!-- BEGIN FMC650-STATUS -->
+<!--
+  Indicador de estado del FMC650 dentro del popup del camión (#tacho-popup).
+  Bloque autónomo: lo inserta/quita fmc650-status/deploy.sh y rollback.sh.
+  No toca el script del popup; solo añade una sección .tp-section propia.
+-->
+<style>
+  #fmc-st .fmc-pill {
+    display:inline-flex; align-items:center; gap:6px;
+    font-size:12px; font-weight:700; padding:3px 10px; border-radius:10px;
+    text-transform:uppercase; letter-spacing:.05em;
+  }
+  #fmc-st .fmc-pill i { width:8px; height:8px; border-radius:50%; background:currentColor; display:inline-block; }
+  #fmc-st .fmc-pill.ok    { background:rgba(22,163,74,.14);  color:#16a34a; }
+  #fmc-st .fmc-pill.ok i  { animation: blink 2s infinite; }
+  #fmc-st .fmc-pill.late  { background:rgba(217,119,6,.16);  color:#c2620a; }
+  #fmc-st .fmc-pill.lost  { background:rgba(220,38,38,.12);  color:#dc2626; }
+  #fmc-st .fmc-pill.sleep { background:rgba(100,116,139,.16);color:#475569; }
+  #fmc-st .fmc-why  { padding:0 14px 4px; font-size:12px; color:#64748b; }
+  #fmc-st .fmc-sub  { font-size:12px; color:#64748b; font-weight:500; margin-left:4px; }
+  #fmc-st details   { padding:0 0 2px; }
+  #fmc-st summary   {
+    cursor:pointer; padding:5px 14px; font-size:13px; color:#2563eb; font-weight:600;
+    list-style:none; user-select:none;
+  }
+  #fmc-st summary::-webkit-details-marker { display:none; }
+  #fmc-st summary::before { content:'▸'; display:inline-block; width:14px; transition:transform .15s; }
+  #fmc-st details[open] > summary::before { transform:rotate(90deg); }
+  #fmc-st .tp-val.mono { font-family:monospace; font-size:12px; }
+  #fmc-st .fmc-hist { margin:0; padding:0 14px 4px; list-style:none; font-size:12px; }
+  #fmc-st .fmc-hist li { display:flex; justify-content:space-between; padding:2px 0; color:#334155; }
+  #fmc-st .fmc-hist li b { font-weight:600; }
+  #fmc-st .fmc-hist .ok    { color:#16a34a; }
+  #fmc-st .fmc-hist .late  { color:#c2620a; }
+  #fmc-st .fmc-hist .lost  { color:#dc2626; }
+  #fmc-st .fmc-hist .sleep { color:#475569; }
+</style>
+<script>
+(function () {
+  'use strict';
+  try {
+
+  // ── Configuración (todo lo ajustable está aquí) ───────────────
+  const CFG = {
+    MOVING_S:        30,    // periodo de envío esperado en movimiento (s)
+    STOPPED_S:       120,   // periodo de envío esperado parado (s)
+    LATE_FACTOR:     1.5,   // > 1,5 × periodo sin posición → ÁMBAR
+    LOST_FACTOR:     3,     // > 3 × periodo sin posición   → ROJO
+    MOVING_KMH:      3,     // por encima de esta velocidad se considera "en movimiento"
+    POLL_S:          15,    // polling de /api/positions mientras el WebSocket está caído
+    WS_BACKOFF_S:    [2, 4, 8, 16, 32, 60],  // esperas crecientes para reconectar
+    WS_SILENT_S:     180,   // sin ningún mensaje en este tiempo → se da el socket por muerto
+    HISTORY:         20,    // transiciones guardadas por camión
+    // null = todos los camiones. Para probar en uno solo: [3] (id de Traccar).
+    ONLY_DEVICE_IDS: null,
+    STORE_KEY:       'fmc650-status-v1',
+  };
+
+  const STATES = {
+    ok:    { label: 'Transmitiendo',               cls: 'ok'    },
+    late:  { label: 'Retraso',                     cls: 'late'  },
+    lost:  { label: 'Sin datos',                   cls: 'lost'  },
+    sleep: { label: 'Dormido / contacto apagado',  cls: 'sleep' },
+  };
+
+  const S = {
+    devices: {},      // id -> device (status, name, lastUpdate)
+    positions: {},    // id -> última posición conocida
+    state: {},        // id -> { key, why, period, age }
+    hist: loadHist(), // id -> [{ t, s }] (más reciente primero)
+    clockOffset: 0,   // ms a sumar a Date.now() para tener la hora del servidor
+    ws: null, wsOk: false, wsTry: 0, wsTimer: null, wsLastMsg: 0,
+    pollTimer: null, authLost: false, errors: 0,
+    shownId: null,
+  };
+
+  const tracked = (id) => !CFG.ONLY_DEVICE_IDS || CFG.ONLY_DEVICE_IDS.includes(Number(id));
+  const now = () => Date.now() + S.clockOffset;
+
+  // ── Persistencia del historial (sessionStorage) ──────────────
+  function loadHist() {
+    try { return JSON.parse(sessionStorage.getItem(CFG.STORE_KEY)) || {}; }
+    catch (_) { return {}; }
+  }
+  function saveHist() {
+    try { sessionStorage.setItem(CFG.STORE_KEY, JSON.stringify(S.hist)); } catch (_) {}
+  }
+
+  // ── Datos ────────────────────────────────────────────────────
+  function takeDevices(list) {
+    (list || []).forEach(d => { if (d && d.id != null) S.devices[d.id] = d; });
+  }
+  function takePositions(list) {
+    (list || []).forEach(p => {
+      if (!p || p.deviceId == null) return;
+      const cur = S.positions[p.deviceId];
+      // Solo avanzamos: una posición en cola más antigua no sustituye a la última
+      if (!cur || new Date(p.serverTime) >= new Date(cur.serverTime)) S.positions[p.deviceId] = p;
+    });
+  }
+
+  // La hora del navegador puede estar desajustada: la corregimos con la
+  // cabecera Date de las respuestas de Traccar (resolución de 1 s).
+  function syncClock(res, t0, t1) {
+    const d = Date.parse(res.headers.get('Date') || '');
+    if (!isNaN(d)) S.clockOffset = d + 500 - (t0 + t1) / 2;
+  }
+
+  async function api(path) {
+    const t0 = Date.now();
+    const r = await fetch(path, { credentials: 'include', headers: { Accept: 'application/json' } });
+    syncClock(r, t0, Date.now());
+    if (r.status === 401) { S.authLost = true; throw new Error('401'); }
+    if (!r.ok) throw new Error(String(r.status));
+    S.authLost = false;
+    return r.json();
+  }
+
+  async function poll() {
+    try {
+      const [devs, poss] = await Promise.all([api('/api/devices'), api('/api/positions')]);
+      takeDevices(devs);
+      takePositions(poss);
+    } catch (_) {}
+  }
+
+  // ── WebSocket propio con reconexión creciente ───────────────
+  // El script del popup sustituye window.WebSocket por un envoltorio;
+  // usamos el constructor nativo para no duplicar su procesamiento.
+  const NativeWS = (window.WebSocket && window.WebSocket.prototype && window.WebSocket.prototype.constructor) || window.WebSocket;
+
+  function startPolling() {
+    if (S.pollTimer) return;
+    poll();
+    S.pollTimer = setInterval(poll, CFG.POLL_S * 1000);
+  }
+  function stopPolling() {
+    clearInterval(S.pollTimer);
+    S.pollTimer = null;
+  }
+
+  function connect() {
+    clearTimeout(S.wsTimer);
+    S.wsTimer = null;
+    let ws;
+    try {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new NativeWS(`${proto}//${location.host}/api/socket`);
+    } catch (_) { scheduleReconnect(); return; }
+    S.ws = ws;
+    ws.onopen = () => {
+      if (S.ws !== ws) return;
+      S.wsOk = true; S.wsTry = 0; S.wsLastMsg = Date.now();
+      stopPolling();
+      poll();   // estado de dispositivos al día tras reconectar
+    };
+    ws.onmessage = (e) => {
+      if (S.ws !== ws) return;
+      S.wsLastMsg = Date.now();
+      try {
+        const m = JSON.parse(e.data);
+        if (m.devices) takeDevices(m.devices);
+        if (m.positions) takePositions(m.positions);
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      if (S.ws !== ws) return;
+      S.ws = null; S.wsOk = false;
+      startPolling();
+      scheduleReconnect();
+    };
+    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+  }
+  function scheduleReconnect() {
+    if (S.wsTimer) return;
+    const b = CFG.WS_BACKOFF_S;
+    const wait = b[Math.min(S.wsTry, b.length - 1)];
+    S.wsTry++;
+    S.wsTimer = setTimeout(connect, wait * 1000);
+  }
+  // Socket aparentemente abierto pero mudo (TCP muerto): lo cerramos
+  function checkSocket() {
+    if (S.ws && S.wsOk && Date.now() - S.wsLastMsg > CFG.WS_SILENT_S * 1000) {
+      const ws = S.ws;
+      S.ws = null; S.wsOk = false;
+      try { ws.close(); } catch (_) {}
+      startPolling();
+      scheduleReconnect();
+    }
+  }
+
+  // ── Cálculo del estado ───────────────────────────────────────
+  function knots2kmh(k) { return k != null ? k * 1.852 : null; }
+
+  function evaluate(id) {
+    const dev = S.devices[id];
+    const p = S.positions[id];
+    if (!p) return { key: 'lost', why: 'Nunca ha enviado posición', period: null, age: null };
+    const a = p.attributes || {};
+    const kmh = knots2kmh(p.speed);
+    const moving = a.motion === true || (kmh != null && kmh > CFG.MOVING_KMH);
+    const period = moving ? CFG.MOVING_S : CFG.STOPPED_S;
+    const age = Math.max(0, (now() - new Date(p.serverTime).getTime()) / 1000);
+    const offline = dev && dev.status === 'offline';
+    const late = age > period * CFG.LATE_FACTOR;
+    const lost = age > period * CFG.LOST_FACTOR;
+
+    if ((late || offline) && a.ignition === false)
+      return { key: 'sleep', why: 'Sin datos nuevos; contacto apagado en la última posición', period, age, moving };
+    if (lost || offline)
+      return { key: 'lost', why: offline ? 'Traccar marca el dispositivo offline' : `Más de ${CFG.LOST_FACTOR}× el periodo esperado`, period, age, moving };
+    if (late)
+      return { key: 'late', why: `Más de ${CFG.LATE_FACTOR}× el periodo esperado`, period, age, moving };
+    return { key: 'ok', why: '', period, age, moving };
+  }
+
+  function evaluateAll() {
+    let changed = false;
+    const t = now();
+    Object.keys(S.devices).forEach(id => {
+      if (!tracked(id)) return;
+      const st = evaluate(id);
+      const prev = S.state[id];
+      S.state[id] = st;
+      const h = S.hist[id] || (S.hist[id] = []);
+      if ((!prev && (!h.length || h[0].s !== st.key)) || (prev && prev.key !== st.key)) {
+        h.unshift({ t, s: st.key });
+        if (h.length > CFG.HISTORY) h.length = CFG.HISTORY;
+        changed = true;
+      }
+    });
+    if (changed) saveHist();
+  }
+
+  // ── Formato ──────────────────────────────────────────────────
+  function ago(s) {
+    if (s == null) return '—';
+    s = Math.floor(s);
+    if (s < 60) return `hace ${s} s`;
+    if (s < 3600) return `hace ${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
+    if (s < 86400) return `hace ${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')} min`;
+    return `hace ${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+  }
+  function full(iso) {
+    if (!iso) return '—';
+    return new Date(iso).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function diffTxt(sec) {
+    const a = Math.abs(sec);
+    const txt = a < 1 ? `${sec.toFixed(1)} s` : a < 120 ? `${Math.round(sec)} s` : a < 7200 ? `${Math.round(sec / 60)} min` : `${(sec / 3600).toFixed(1)} h`;
+    return sec > 0 && a >= 1 ? `+${txt}` : txt;
+  }
+  function yn(v, yes, no) { return v === true ? yes : v === false ? no : '—'; }
+
+  // ── Interfaz (sección dentro del popup existente) ───────────
+  const ROWS = [
+    ['ago',     'Última posición'],
+    ['period',  'Periodo esperado'],
+  ];
+  const DETAIL_ROWS = [
+    ['devtime', 'Hora dispositivo (deviceTime)'],
+    ['srvtime', 'Hora servidor (serverTime)'],
+    ['lag',     'Diferencia servidor − dispositivo'],
+    ['ign',     'Contacto'],
+    ['motion',  'Movimiento'],
+    ['speed',   'Velocidad'],
+    ['gps',     'GPS'],
+    ['gsm',     'Señal GSM'],
+    ['power',   'Alimentación'],
+    ['tstatus', 'Estado en Traccar'],
+    ['link',    'Fuente de datos'],
+  ];
+  const row = ([k, l]) =>
+    `<div class="tp-row"><span class="tp-lbl">${l}</span><span class="tp-val" data-f="${k}">—</span></div>`;
+
+  function openKey(name) { try { return sessionStorage.getItem(`${CFG.STORE_KEY}-${name}`) === '1'; } catch (_) { return false; } }
+
+  function ensureSection() {
+    let el = document.getElementById('fmc-st');
+    if (el) return el;
+    const body = document.querySelector('#tacho-popup .tp-body');
+    if (!body) return null;
+    el = document.createElement('div');
+    el.className = 'tp-section';
+    el.id = 'fmc-st';
+    el.innerHTML = `
+      <div class="tp-sec-lbl">Estado FMC650</div>
+      <div class="tp-row"><span class="fmc-pill" data-f="pill"><i></i><span data-f="label">—</span></span></div>
+      <div class="fmc-why" data-f="why"></div>
+      ${ROWS.map(row).join('')}
+      <details data-k="det"${openKey('det') ? ' open' : ''}><summary>Último dato recibido</summary>${DETAIL_ROWS.map(row).join('')}</details>
+      <details data-k="hist"${openKey('hist') ? ' open' : ''}><summary>Historial de estados</summary><ul class="fmc-hist" data-f="hist"></ul></details>`;
+    el.querySelectorAll('details').forEach(d => d.addEventListener('toggle', () => {
+      try { sessionStorage.setItem(`${CFG.STORE_KEY}-${d.dataset.k}`, d.open ? '1' : '0'); } catch (_) {}
+    }));
+    // Delante de la primera sección del popup (Posición), tras alertas y línea temporal
+    const first = body.querySelector('.tp-section');
+    if (first) body.insertBefore(el, first); else body.appendChild(el);
+    return el;
+  }
+
+  // Camión que muestra ahora el popup: se identifica por la matrícula
+  function popupDeviceId() {
+    const pop = document.getElementById('tacho-popup');
+    if (!pop || !pop.classList.contains('visible')) return null;
+    const plate = (document.getElementById('tp-plate')?.textContent || '').trim();
+    if (!plate) return null;
+    for (const id in S.devices) if ((S.devices[id].name || '').trim() === plate) return Number(id);
+    return null;
+  }
+
+  function render() {
+    const id = popupDeviceId();
+    const el = ensureSection();
+    if (!el) return;
+    if (id == null || !tracked(id) || !S.state[id]) { el.hidden = true; S.shownId = null; return; }
+    el.hidden = false;
+
+    const f = (k) => el.querySelector(`[data-f="${k}"]`);
+    const put = (k, v, cls) => { const n = f(k); if (!n) return; n.textContent = v; if (cls !== undefined) n.className = `tp-val ${cls}`.trim(); };
+    const st = S.state[id];
+    const p = S.positions[id];
+    const a = (p && p.attributes) || {};
+    const dev = S.devices[id];
+
+    const def = STATES[st.key];
+    f('pill').className = `fmc-pill ${def.cls}`;
+    f('label').textContent = def.label;
+    f('why').textContent = st.why;
+    f('why').hidden = !st.why;
+
+    put('ago', ago(st.age), st.key === 'ok' ? '' : st.key === 'late' ? 'amber' : st.key === 'lost' ? 'red' : '');
+    put('period', st.period ? `${st.period} s · ${st.moving ? 'en movimiento' : 'parado'}` : '—');
+
+    if (p) {
+      put('devtime', full(p.deviceTime), 'mono');
+      put('srvtime', full(p.serverTime), 'mono');
+      const lag = (new Date(p.serverTime) - new Date(p.deviceTime)) / 1000;
+      put('lag', isNaN(lag) ? '—' : diffTxt(lag), Math.abs(lag) > CFG.STOPPED_S ? 'amber' : '');
+      put('ign', yn(a.ignition, 'Puesto', 'Apagado'), a.ignition === true ? 'green' : '');
+      put('motion', yn(a.motion, 'Sí', 'No'));
+      const kmh = knots2kmh(p.speed);
+      put('speed', kmh != null ? `${Math.round(kmh)} km/h` : '—', 'blue');
+      const sat = a.sat != null ? `${a.sat} sat` : null;
+      const fix = p.valid === true ? 'fix OK' : p.valid === false ? 'sin fix' : null;
+      put('gps', [sat, fix].filter(Boolean).join(' · ') || '—', p.valid === false ? 'amber' : '');
+      put('gsm', a.rssi != null ? `${a.rssi}/5` : '—', a.rssi != null && a.rssi <= 1 ? 'amber' : '');
+      put('power', a.power != null ? `${Number(a.power).toFixed(1)} V` : '—', a.power != null && a.power < 11 ? 'amber' : '');
+    } else {
+      ['devtime', 'srvtime', 'lag', 'ign', 'motion', 'speed', 'gps', 'gsm', 'power'].forEach(k => put(k, '—', ''));
+    }
+    put('tstatus', dev?.status || '—', dev?.status === 'offline' ? 'red' : dev?.status === 'online' ? 'green' : '');
+    put('link', S.wsOk ? 'Tiempo real (WebSocket)' : S.authLost ? 'Sesión caducada' : `Polling cada ${CFG.POLL_S} s (reconectando…)`, S.wsOk ? '' : 'amber');
+
+    // Historial: solo se repinta si cambia
+    const h = S.hist[id] || [];
+    const sig = `${id}:${h.length}:${h[0]?.t}`;
+    const ul = f('hist');
+    if (ul.dataset.sig !== sig) {
+      ul.dataset.sig = sig;
+      ul.innerHTML = h.length ? h.map(e =>
+        `<li><span>${new Date(e.t).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span><b class="${STATES[e.s]?.cls || ''}">${STATES[e.s]?.label || e.s}</b></li>`
+      ).join('') : '<li><span>Sin transiciones todavía</span></li>';
+    }
+    S.shownId = id;
+  }
+
+  // ── Bucle de 1 s (solo cálculo local; no hace peticiones) ───
+  function tick() {
+    try {
+      checkSocket();
+      evaluateAll();
+      render();
+      S.errors = 0;
+    } catch (e) {
+      // Si falla repetidamente, retiramos el indicador y no molestamos más
+      if (++S.errors >= 5) {
+        clearInterval(S.tickTimer);
+        try { const el = document.getElementById('fmc-st'); if (el) el.remove(); } catch (_) {}
+        try { console.warn('[FMC650-STATUS] desactivado:', e); } catch (_) {}
+      }
+    }
+  }
+
+  async function start() {
+    await poll();
+    connect();
+    S.tickTimer = setInterval(tick, 1000);
+    tick();
+  }
+
+  // Exponer el estado para depurar desde la consola (window.__fmc650)
+  window.__fmc650 = { CFG, S, evaluate };
+
+  const go = () => start().catch(e => { try { console.warn('[FMC650-STATUS]', e); } catch (_) {} });
+  if (document.readyState === 'complete') go();
+  else window.addEventListener('load', go);
+
+  } catch (e) {
+    try { console.warn('[FMC650-STATUS] no se pudo iniciar:', e); } catch (_) {}
+  }
+})();
+</script>
+<!-- END FMC650-STATUS -->
   </body>
 </html>
