@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import dayjs from 'dayjs';
 import { useSelector } from 'react-redux';
 import { useTheme } from '@mui/material/styles';
 import {
@@ -25,6 +26,7 @@ import ReportFilter from './components/ReportFilter';
 import ReportsMenu from './components/ReportsMenu';
 import ResizeHandle from './components/ResizeHandle';
 import SegmentAddress, { knownAddress } from './components/SegmentAddress';
+import MapStatePoints from './components/MapStatePoints';
 import PageLayout from '../common/components/PageLayout';
 import TableShimmer from '../common/components/TableShimmer';
 import useReportStyles from './common/useReportStyles';
@@ -44,7 +46,6 @@ import { usePreference } from '../common/util/preferences';
 import { deviceEquality } from '../common/util/deviceEquality';
 import MapView from '../map/core/MapView';
 import MapGeofence from '../map/MapGeofence';
-import MapMarkers from '../map/MapMarkers';
 import MapRoutePath from '../map/MapRoutePath';
 import MapCamera from '../map/MapCamera';
 import MapScale from '../map/MapScale';
@@ -126,42 +127,61 @@ const useStyles = makeStyles()((theme) => ({
     position: 'absolute',
     top: theme.spacing(1),
     left: theme.spacing(1),
+    right: theme.spacing(6),
     zIndex: 2,
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: theme.spacing(1),
+    pointerEvents: 'none',
+    '& > *': { pointerEvents: 'auto' },
+  },
+  mapHint: {
+    fontSize: 12,
+    padding: theme.spacing(0.5, 1),
+    borderRadius: theme.shape.borderRadius,
+    backgroundColor: 'rgba(255,255,255,0.88)',
+    color: '#334155',
+    boxShadow: '0 1px 4px rgba(0,0,0,0.2)',
+    [theme.breakpoints.down('sm')]: { display: 'none' },
   },
 }));
 
-const segmentMarkers = (segment, selected) => {
+const timeRange = (segment) => {
+  const sameDay = dayjs(segment.start).isSame(segment.end, 'day');
+  const endText = sameDay ? dayjs(segment.end).format('HH:mm') : formatMoment(segment.end);
+  return `${formatMoment(segment.start)} – ${segment.open ? 'ahora' : endText}`;
+};
+
+const segmentMarkers = (segment, selected, showDevice) => {
   const state = TACHO_STATES[segment.key];
-  if (segment.key !== 'driving') {
-    return [
-      {
-        latitude: segment.startPoint.latitude,
-        longitude: segment.startPoint.longitude,
-        image: state.marker,
-      },
-    ];
-  }
-  if (!selected) {
-    return [
-      {
-        latitude: segment.startPoint.latitude,
-        longitude: segment.startPoint.longitude,
-        image: state.marker,
-      },
-    ];
-  }
-  return [
-    {
-      latitude: segment.startPoint.latitude,
-      longitude: segment.startPoint.longitude,
-      image: 'start-success',
-    },
-    {
-      latitude: segment.endPoint.latitude,
-      longitude: segment.endPoint.longitude,
-      image: 'finish-error',
-    },
+  const title = state.label + (segment.noCard ? ' · sin tarjeta' : '');
+  const extra = [
+    `${segment.open ? 'En curso · ' : ''}${formatDuration(segment.duration)}`,
+    ...(showDevice ? [segment.deviceName] : []),
   ];
+  const point = (where, image, markerTitle, lines) => ({
+    key: `${segment.id}:${where}`,
+    latitude: segment[`${where}Point`].latitude,
+    longitude: segment[`${where}Point`].longitude,
+    image,
+    color: state.color,
+    title: markerTitle,
+    lines,
+  });
+  if (segment.key === 'driving' && selected) {
+    return [
+      point('start', 'start-success', 'Inicio de conducción', [
+        formatMoment(segment.start),
+        ...extra,
+      ]),
+      point('end', 'finish-error', segment.open ? 'Conduciendo ahora' : 'Fin de conducción', [
+        segment.open ? 'En curso' : formatMoment(segment.end),
+        ...extra,
+      ]),
+    ];
+  }
+  return [point('start', state.marker, title, [timeRange(segment), ...extra])];
 };
 
 const SegmentTable = ({ stateKey, segments, selected, onSelect }) => {
@@ -389,7 +409,10 @@ const TachoActivityReportPage = () => {
                 device: devices[id],
                 from,
                 until: Math.min(Date.parse(to), Date.now()),
-                segments: buildSegments(positions, to),
+                segments: buildSegments(positions, to).map((segment) => ({
+                  ...segment,
+                  deviceName: devices[id].name,
+                })),
               };
             }),
         );
@@ -428,13 +451,12 @@ const TachoActivityReportPage = () => {
 
   const allSegments = useMemo(() => reports.flatMap((report) => report.segments), [reports]);
 
-  const markers = useMemo(
-    () =>
-      selected
-        ? segmentMarkers(selected, true)
-        : allSegments.flatMap((segment) => segmentMarkers(segment, false)),
-    [selected, allSegments],
-  );
+  const markers = useMemo(() => {
+    const showDevice = reports.length > 1;
+    return selected
+      ? segmentMarkers(selected, true, showDevice)
+      : allSegments.flatMap((segment) => segmentMarkers(segment, false, showDevice));
+  }, [selected, allSegments, reports.length]);
 
   const route = useMemo(
     () =>
@@ -464,12 +486,12 @@ const TachoActivityReportPage = () => {
               <MapView>
                 <MapGeofence />
                 {route && <MapRoutePath positions={route} />}
-                <MapMarkers markers={markers} />
+                <MapStatePoints markers={markers} />
                 {cameraPoints && <MapCamera positions={cameraPoints} />}
               </MapView>
               <MapScale />
-              {selected && (
-                <div className={classes.mapToolbar}>
+              <div className={classes.mapToolbar}>
+                {selected && (
                   <Button
                     size="small"
                     variant="contained"
@@ -478,8 +500,11 @@ const TachoActivityReportPage = () => {
                   >
                     Ver todos los puntos
                   </Button>
-                </div>
-              )}
+                )}
+                <span className={classes.mapHint}>
+                  Click en un punto para fijar su ficha · Ctrl + click para comparar varios
+                </span>
+              </div>
             </div>
             <ResizeHandle />
           </>
