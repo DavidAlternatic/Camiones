@@ -418,6 +418,9 @@
         <button title="Mostrar detalles" onclick="tachoAction('details')">
           <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
         </button>
+        <button title="Resumen de actividad (conducción, descanso, trabajo)" onclick="tachoAction('activity')">
+          <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>
+        </button>
         <button title="Repetición de ruta" onclick="tachoAction('replay')">
           <svg viewBox="0 0 24 24"><path d="M19 15.18V7c0-2.21-1.79-4-4-4s-4 1.79-4 4v10c0 1.1-.9 2-2 2s-2-.9-2-2V8.82C8.16 8.4 9 7.3 9 6c0-1.66-1.34-3-3-3S3 4.34 3 6c0 1.3.84 2.4 2 2.82V17c0 2.21 1.79 4 4 4s4-1.79 4-4V7c0-1.1.9-2 2-2s2 .9 2 2v8.18C15.84 15.6 15 16.7 15 18c0 1.66 1.34 3 3 3s3-1.34 3-3c0-1.3-.84-2.4-2-2.82zM6 7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm12 12c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/></svg>
         </button>
@@ -1132,6 +1135,12 @@
         const pos = T.posData[id] || {};
         if (kind === 'details') {
           if (pos.id != null) spaNav(`/position/${pos.id}`);
+        } else if (kind === 'activity') {
+          // Informe de actividad del tacógrafo de hoy para este camión
+          const from = new Date(startOfToday());
+          const to = new Date(from); to.setHours(23, 59, 59, 999);
+          tachoClose();
+          spaNav(`/reports/tacho?deviceId=${id}&from=${from.toISOString()}&to=${to.toISOString()}`);
         } else if (kind === 'replay') {
           spaNav(`/replay?deviceId=${id}`);
         } else if (kind === 'command') {

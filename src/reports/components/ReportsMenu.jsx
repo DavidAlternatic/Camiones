@@ -12,6 +12,7 @@ import RouteIcon from '@mui/icons-material/Route';
 import EventRepeatIcon from '@mui/icons-material/EventRepeat';
 import NotesIcon from '@mui/icons-material/Notes';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
+import LocalShippingIcon from '@mui/icons-material/LocalShipping';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from '../../common/components/LocalizationProvider';
 import { useAdministrator, useRestriction } from '../../common/util/permissions';
@@ -53,6 +54,12 @@ const ReportsMenu = () => {
           link={buildLink('/reports/combined')}
           icon={<StarIcon />}
           selected={location.pathname === '/reports/combined'}
+        />
+        <MenuItem
+          title={t('reportTachoActivity')}
+          link={buildLink('/reports/tacho')}
+          icon={<LocalShippingIcon />}
+          selected={location.pathname === '/reports/tacho'}
         />
         <MenuItem
           title={t('reportEvents')}
