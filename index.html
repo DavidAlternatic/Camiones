@@ -528,7 +528,24 @@
       // más pequeño dentro de #root que contiene "km/h" y el nombre de
       // un dispositivo. Así no mezclamos la lista lateral (que tiene
       // todos los nombres) con el km/h de la ficha.
+      // El popup solo tiene sentido en el mapa principal ("/"). En el resto
+      // de páginas (detalles, informes, ajustes…) se oculta; si no, la página
+      // de detalles lo reabría porque también contiene el nombre y "km/h".
+      function onMainPage() { return window.location.pathname === '/'; }
+      function hideOutsideMap() {
+        const pop = document.getElementById('tacho-popup');
+        if (T.selectedId == null && !pop.classList.contains('visible')) return;
+        pop.classList.remove('visible');
+        document.getElementById('tacho-tl').classList.remove('visible');
+        document.getElementById('tp-maps-menu')?.classList.remove('open');
+        T.tlSel = null;
+        // Sin marcarlo como descartado: al volver al mapa con el camión
+        // seleccionado, el popup se abre otra vez.
+        T.selectedId = null;
+      }
+
       function detectSelected() {
+        if (!onMainPage()) { hideOutsideMap(); return; }
         const root = document.getElementById('root');
         if (!root) return;
         let best = null, bestScore = Infinity, bestLen = 0;
@@ -559,6 +576,16 @@
       function scheduleDetect() {
         clearTimeout(detectTimer);
         detectTimer = setTimeout(detectSelected, 120);
+      }
+
+      window.addEventListener('popstate', () => { if (!onMainPage()) hideOutsideMap(); });
+      for (const fn of ['pushState', 'replaceState']) {
+        const orig = window.history[fn];
+        window.history[fn] = function (...args) {
+          const r = orig.apply(this, args);
+          if (!onMainPage()) hideOutsideMap();
+          return r;
+        };
       }
 
       new MutationObserver(scheduleDetect)
