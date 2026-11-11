@@ -20,6 +20,10 @@ export default defineConfig(() => ({
     svgr(),
     react(),
     VitePWA({
+      // Aplicar las versiones nuevas sin esperar a que el usuario pulse
+      // "Actualización disponible": el index.html (popup, línea temporal)
+      // va en la caché del service worker y, si no, se seguía usando el viejo.
+      registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'apple-touch-icon-180x180.png'],
       workbox: {
         navigateFallbackDenylist: [/^\/api/],
