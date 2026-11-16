@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { IconButton, Paper, Slider, Toolbar, Typography } from '@mui/material';
 import { makeStyles } from 'tss-react/mui';
 import TuneIcon from '@mui/icons-material/Tune';
@@ -24,6 +24,14 @@ import MapScale from '../map/MapScale';
 import BackIcon from '../common/components/BackIcon';
 import fetchOrThrow from '../common/util/fetchOrThrow';
 import MapOverlay from '../map/overlay/MapOverlay';
+import MapStatePoints from '../reports/components/MapStatePoints';
+import {
+  TACHO_STATES,
+  buildSegments,
+  formatDuration,
+  formatMoment,
+} from '../reports/common/tachoActivity';
+import ReplayStates, { segmentLabel } from './ReplayStates';
 
 const useStyles = makeStyles()((theme) => ({
   root: {
@@ -131,6 +139,63 @@ const ReplayPage = () => {
     }
   }, [index, positions]);
 
+  // Tramos de estado del tacógrafo (io184) a lo largo del trayecto
+  const segments = useMemo(
+    () => (loaded ? buildSegments(positions, to) : []),
+    [loaded, positions, to],
+  );
+
+  const positionIndex = useMemo(
+    () => new Map(positions.map((position, i) => [position, i])),
+    [positions],
+  );
+  const indexOf = useCallback((position) => positionIndex.get(position) ?? 0, [positionIndex]);
+
+  // Marcadores en el mapa: inicio, fin y cada cambio de estado
+  const stateMarkers = useMemo(() => {
+    if (!loaded) {
+      return [];
+    }
+    const first = positions[0];
+    const last = positions[positions.length - 1];
+    const stateAt = (time) =>
+      segments.filter((segment) => segment.start <= time).pop() || segments[0];
+    const stateLine = (segment) => (segment ? [`Estado: ${segmentLabel(segment)}`] : []);
+    const startState = stateAt(Date.parse(first.fixTime));
+    const endState = stateAt(Date.parse(last.fixTime));
+    const result = segments.slice(1).map((segment) => ({
+      key: segment.id,
+      latitude: segment.startPoint.latitude,
+      longitude: segment.startPoint.longitude,
+      image: TACHO_STATES[segment.key].marker,
+      color: TACHO_STATES[segment.key].color,
+      title: segmentLabel(segment),
+      lines: [
+        `${formatMoment(segment.start)} – ${segment.open ? 'ahora' : formatMoment(segment.end)}`,
+        `${segment.open ? 'En curso · ' : ''}${formatDuration(segment.duration)}`,
+      ],
+    }));
+    result.push({
+      key: 'replay-start',
+      latitude: first.latitude,
+      longitude: first.longitude,
+      image: 'start-success',
+      color: '#2e7d32',
+      title: 'Inicio del trayecto',
+      lines: [formatMoment(Date.parse(first.fixTime)), ...stateLine(startState)],
+    });
+    result.push({
+      key: 'replay-end',
+      latitude: last.latitude,
+      longitude: last.longitude,
+      image: 'finish-error',
+      color: '#c62828',
+      title: 'Fin del trayecto',
+      lines: [formatMoment(Date.parse(last.fixTime)), ...stateLine(endState)],
+    });
+    return result;
+  }, [loaded, positions, segments]);
+
   const onPointClick = useCallback(
     (_, index) => {
       setIndex(index);
@@ -179,6 +244,7 @@ const ReplayPage = () => {
         <MapGeofence />
         <MapRoutePath positions={positions} />
         <MapRoutePoints positions={positions} onClick={onPointClick} showSpeedControl />
+        <MapStatePoints markers={stateMarkers} />
         {index < positions.length && (
           <MapPositions
             positions={[positions[index]]}
@@ -248,6 +314,16 @@ const ReplayPage = () => {
                   {formatTime(positions[index].fixTime, 'seconds')}
                 </Typography>
               </div>
+              <ReplayStates
+                positions={positions}
+                segments={segments}
+                index={index}
+                indexOf={indexOf}
+                onSeek={(i) => {
+                  setPlaying(false);
+                  setIndex(i);
+                }}
+              />
             </>
           )}
           <div style={{ display: loaded && !filterOpen ? 'none' : 'block' }}>
