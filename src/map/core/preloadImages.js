@@ -6,6 +6,8 @@ import arrowSvg from '../../resources/images/arrow.svg';
 import squareSvg from '../../resources/images/square.svg';
 import arrowBackgroundSvg from '../../resources/images/arrow-background.svg';
 import backgroundSvg from '../../resources/images/background.svg';
+import alertSvg from '../../resources/images/alert.svg';
+import { RISK_TYPES, riskMarker } from '../../reports/common/riskEvents';
 import animalSvg from '../../resources/images/icon/animal.svg';
 import bicycleSvg from '../../resources/images/icon/bicycle.svg';
 import boatSvg from '../../resources/images/icon/boat.svg';
@@ -95,6 +97,12 @@ export default async () => {
         ratio,
       );
     });
+  });
+  // Avisos de riesgo (frenada, giro, exceso de velocidad...): triángulo de
+  // aviso con el color de cada tipo sobre el mismo círculo blanco.
+  const alertIcon = await loadImage(alertSvg);
+  Object.entries(RISK_TYPES).forEach(([kind, { color }]) => {
+    mapImages[riskMarker(kind)] = prepareIcon(markerBackground, alertIcon, color, 0.7);
   });
   await Promise.all(
     Object.keys(mapIcons).map(async (category) => {

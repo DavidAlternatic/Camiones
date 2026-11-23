@@ -31,6 +31,14 @@ import {
   formatDuration,
   formatMoment,
 } from '../reports/common/tachoActivity';
+import {
+  RISK_TYPES,
+  attachRisks,
+  buildRisks,
+  fetchRiskEvents,
+  formatRiskMoment,
+  riskMarker,
+} from '../reports/common/riskEvents';
 import ReplayStates, { segmentLabel } from './ReplayStates';
 
 const useStyles = makeStyles()((theme) => ({
@@ -93,6 +101,8 @@ const ReplayPage = () => {
   const defaultDeviceId = useSelector((state) => state.devices.selectedId);
 
   const [positions, setPositions] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [hiddenRisks, setHiddenRisks] = useState(() => new Set());
   const [index, setIndex] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState(defaultDeviceId);
   const [showCard, setShowCard] = useState(false);
@@ -117,6 +127,7 @@ const ReplayPage = () => {
   useEffect(() => {
     if (!from && !to) {
       setPositions([]);
+      setEvents([]);
     }
   }, [from, to, setPositions]);
 
@@ -139,10 +150,14 @@ const ReplayPage = () => {
     }
   }, [index, positions]);
 
-  // Tramos de estado del tacógrafo (io184) a lo largo del trayecto
-  const segments = useMemo(
-    () => (loaded ? buildSegments(positions, to) : []),
-    [loaded, positions, to],
+  // Tramos de estado del tacógrafo (io184) a lo largo del trayecto, con los
+  // avisos de riesgo (frenadas, giros, exceso de velocidad...) de cada tramo
+  const { segments, risks } = useMemo(
+    () =>
+      loaded
+        ? attachRisks(buildSegments(positions, to), buildRisks(events, positions))
+        : { segments: [], risks: [] },
+    [loaded, positions, events, to],
   );
 
   const positionIndex = useMemo(
@@ -150,6 +165,33 @@ const ReplayPage = () => {
     [positions],
   );
   const indexOf = useCallback((position) => positionIndex.get(position) ?? 0, [positionIndex]);
+
+  // Posición del aviso en la repetición; si no está entre las posiciones
+  // cargadas, la más cercana en el tiempo
+  const riskIndexOf = useCallback(
+    (risk) => {
+      if (risk.position && positionIndex.has(risk.position)) {
+        return positionIndex.get(risk.position);
+      }
+      const next = positions.findIndex((position) => Date.parse(position.fixTime) >= risk.time);
+      return next < 0 ? positions.length - 1 : next;
+    },
+    [positions, positionIndex],
+  );
+
+  const toggleRiskKind = useCallback(
+    (kind) =>
+      setHiddenRisks((current) => {
+        const next = new Set(current);
+        if (next.has(kind)) {
+          next.delete(kind);
+        } else {
+          next.add(kind);
+        }
+        return next;
+      }),
+    [],
+  );
 
   // Marcadores en el mapa: inicio, fin y cada cambio de estado
   const stateMarkers = useMemo(() => {
@@ -193,8 +235,25 @@ const ReplayPage = () => {
       title: 'Fin del trayecto',
       lines: [formatMoment(Date.parse(last.fixTime)), ...stateLine(endState)],
     });
+    risks
+      .filter((risk) => risk.position && !hiddenRisks.has(risk.kind))
+      .forEach((risk) => {
+        result.push({
+          key: `risk-${risk.id}`,
+          latitude: risk.position.latitude,
+          longitude: risk.position.longitude,
+          image: riskMarker(risk.kind),
+          color: RISK_TYPES[risk.kind].color,
+          title: RISK_TYPES[risk.kind].label,
+          lines: [
+            formatRiskMoment(risk.time),
+            ...(risk.detail ? [risk.detail] : []),
+            ...(risk.segment ? [`Estado: ${segmentLabel(risk.segment)}`] : []),
+          ],
+        });
+      });
     return result;
-  }, [loaded, positions, segments]);
+  }, [loaded, positions, segments, risks, hiddenRisks]);
 
   const onPointClick = useCallback(
     (_, index) => {
@@ -217,9 +276,14 @@ const ReplayPage = () => {
       setSelectedDeviceId(deviceId);
       const query = new URLSearchParams({ deviceId, from, to });
       try {
-        const response = await fetchOrThrow(`/api/positions?${query.toString()}`);
+        const [response, events] = await Promise.all([
+          fetchOrThrow(`/api/positions?${query.toString()}`),
+          // Si fallan los avisos, la repetición se muestra igual
+          fetchRiskEvents(deviceId, from, to).catch(() => []),
+        ]);
         setIndex(0);
         const positions = await response.json();
+        setEvents(events);
         setPositions(positions);
         if (!positions.length) {
           throw Error(t('sharedNoData'));
@@ -317,6 +381,10 @@ const ReplayPage = () => {
               <ReplayStates
                 positions={positions}
                 segments={segments}
+                risks={risks}
+                hiddenRisks={hiddenRisks}
+                onToggleRisk={toggleRiskKind}
+                riskIndexOf={riskIndexOf}
                 index={index}
                 indexOf={indexOf}
                 onSeek={(i) => {

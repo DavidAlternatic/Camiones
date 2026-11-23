@@ -22,6 +22,7 @@ import { makeStyles } from 'tss-react/mui';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import GpsFixedIcon from '@mui/icons-material/GpsFixed';
 import LocationSearchingIcon from '@mui/icons-material/LocationSearching';
+import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import ReportFilter from './components/ReportFilter';
 import ReportsMenu from './components/ReportsMenu';
 import ResizeHandle from './components/ResizeHandle';
@@ -38,6 +39,17 @@ import {
   formatMoment,
   summarizeSegments,
 } from './common/tachoActivity';
+import {
+  RISK_KINDS,
+  RISK_TYPES,
+  attachRisks,
+  buildRisks,
+  countRisks,
+  describeRiskCounts,
+  fetchRiskEvents,
+  formatRiskMoment,
+  riskMarker,
+} from './common/riskEvents';
 import { useCatch, useCatchCallback } from '../reactHelper';
 import fetchOrThrow from '../common/util/fetchOrThrow';
 import exportExcel from '../common/util/exportExcel';
@@ -123,6 +135,22 @@ const useStyles = makeStyles()((theme) => ({
   empty: {
     padding: theme.spacing(2),
   },
+  riskChips: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 4,
+  },
+  riskChip: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: '1px 7px',
+    borderRadius: 10,
+    fontSize: 12,
+    fontWeight: 600,
+    color: '#fff',
+    whiteSpace: 'nowrap',
+  },
   mapToolbar: {
     position: 'absolute',
     top: theme.spacing(1),
@@ -151,6 +179,47 @@ const timeRange = (segment) => {
   const sameDay = dayjs(segment.start).isSame(segment.end, 'day');
   const endText = sameDay ? dayjs(segment.end).format('HH:mm') : formatMoment(segment.end);
   return `${formatMoment(segment.start)} – ${segment.open ? 'ahora' : endText}`;
+};
+
+const stateLabel = (segment) =>
+  TACHO_STATES[segment.key].label + (segment.noCard ? ' · sin tarjeta' : '');
+
+const riskMarkers = (risks, showDevice) =>
+  risks
+    .filter((risk) => risk.position)
+    .map((risk) => ({
+      key: `risk-${risk.id}`,
+      latitude: risk.position.latitude,
+      longitude: risk.position.longitude,
+      image: riskMarker(risk.kind),
+      color: RISK_TYPES[risk.kind].color,
+      title: RISK_TYPES[risk.kind].label,
+      lines: [
+        formatRiskMoment(risk.time),
+        ...(risk.detail ? [risk.detail] : []),
+        ...(risk.segment ? [`Estado: ${stateLabel(risk.segment)}`] : []),
+        ...(showDevice ? [risk.deviceName] : []),
+      ],
+    }));
+
+// Fichas de colores con el número de avisos de cada tipo
+const RiskChips = ({ risks }) => {
+  const { classes } = useStyles();
+  const counts = countRisks(risks);
+  return (
+    <span className={classes.riskChips}>
+      {RISK_KINDS.filter((kind) => counts[kind]).map((kind) => (
+        <span
+          key={kind}
+          className={classes.riskChip}
+          style={{ backgroundColor: RISK_TYPES[kind].color }}
+          title={RISK_TYPES[kind].label}
+        >
+          {counts[kind]} {RISK_TYPES[kind].label}
+        </span>
+      ))}
+    </span>
+  );
 };
 
 const segmentMarkers = (segment, selected, showDevice) => {
@@ -205,6 +274,7 @@ const SegmentTable = ({ stateKey, segments, selected, onSelect }) => {
           ) : (
             <TableCell>Ubicación</TableCell>
           )}
+          <TableCell>Avisos de riesgo</TableCell>
         </TableRow>
       </TableHead>
       <TableBody>
@@ -251,6 +321,15 @@ const SegmentTable = ({ stateKey, segments, selected, onSelect }) => {
                   <SegmentAddress point={segment.endPoint} />
                 </TableCell>
               )}
+              <TableCell>
+                {segment.risks?.length ? (
+                  <RiskChips risks={segment.risks} />
+                ) : (
+                  <Typography variant="caption" color="textSecondary">
+                    —
+                  </Typography>
+                )}
+              </TableCell>
             </TableRow>
           );
         })}
@@ -259,9 +338,79 @@ const SegmentTable = ({ stateKey, segments, selected, onSelect }) => {
   );
 };
 
-const DeviceSummary = ({ report, selected, onSelect }) => {
+const RiskTable = ({ risks, selectedRisk, onSelectRisk }) => {
   const { classes } = useStyles();
-  const { device, segments, from, until } = report;
+  const { classes: reportClasses } = useReportStyles();
+
+  return (
+    <Table size="small">
+      <TableHead>
+        <TableRow>
+          <TableCell className={reportClasses.columnAction} />
+          <TableCell>Hora</TableCell>
+          <TableCell>Tipo de aviso</TableCell>
+          <TableCell>Detalle</TableCell>
+          <TableCell>Tramo</TableCell>
+          <TableCell>Ubicación</TableCell>
+        </TableRow>
+      </TableHead>
+      <TableBody>
+        {risks.map((risk) => {
+          const isSelected = selectedRisk?.id === risk.id;
+          const { color, label } = RISK_TYPES[risk.kind];
+          return (
+            <TableRow
+              key={risk.id}
+              hover
+              selected={isSelected}
+              className={classes.row}
+              onClick={() => onSelectRisk(isSelected ? null : risk)}
+            >
+              <TableCell className={reportClasses.columnAction} padding="none">
+                <IconButton size="small" title="Ver en el mapa" disabled={!risk.position}>
+                  {isSelected ? (
+                    <GpsFixedIcon fontSize="small" />
+                  ) : (
+                    <LocationSearchingIcon fontSize="small" />
+                  )}
+                </IconButton>
+              </TableCell>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatRiskMoment(risk.time)}</TableCell>
+              <TableCell>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <span className={classes.swatch} style={{ backgroundColor: color }} />
+                  {label}
+                </Box>
+              </TableCell>
+              <TableCell>{risk.detail || '—'}</TableCell>
+              <TableCell>
+                {risk.segment ? (
+                  <>
+                    {stateLabel(risk.segment)}
+                    <Typography variant="caption" color="textSecondary" display="block">
+                      {timeRange(risk.segment)}
+                    </Typography>
+                  </>
+                ) : (
+                  <Typography variant="caption" color="textSecondary">
+                    Fuera de tramo
+                  </Typography>
+                )}
+              </TableCell>
+              <TableCell>
+                <SegmentAddress point={risk.position} />
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+};
+
+const DeviceSummary = ({ report, selected, onSelect, selectedRisk, onSelectRisk }) => {
+  const { classes } = useStyles();
+  const { device, segments, risks, from, until } = report;
   const { totals, total } = useMemo(() => summarizeSegments(segments), [segments]);
 
   const states = MAIN_STATES.concat(totals.available.count ? ['available'] : []);
@@ -311,6 +460,26 @@ const DeviceSummary = ({ report, selected, onSelect }) => {
                 </div>
               );
             })}
+            <div
+              className={classes.tile}
+              style={{ borderLeftColor: RISK_TYPES.hardBraking.color }}
+              title={describeRiskCounts(risks)}
+            >
+              <Typography variant="body2" color="textSecondary">
+                Avisos de riesgo
+              </Typography>
+              <div
+                className={classes.tileValue}
+                style={{ color: risks.length ? RISK_TYPES.hardBraking.color : undefined }}
+              >
+                {risks.length}
+              </div>
+              <Typography variant="caption" color="textSecondary">
+                {risks.length
+                  ? `${segments.filter((segment) => segment.risks.length).length} tramos con avisos`
+                  : 'Ningún aviso'}
+              </Typography>
+            </div>
           </div>
           <div className={classes.bar} title="Reparto del tiempo registrado">
             {states.map((key) =>
@@ -364,6 +533,36 @@ const DeviceSummary = ({ report, selected, onSelect }) => {
               </Accordion>
             );
           })}
+          <Accordion
+            className={classes.accordion}
+            expanded={expanded.has('risks')}
+            onChange={() => toggle('risks')}
+            disableGutters
+            slotProps={{ transition: { unmountOnExit: true } }}
+          >
+            <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+              <div className={classes.summaryContent}>
+                <WarningAmberIcon
+                  fontSize="small"
+                  style={{ color: risks.length ? RISK_TYPES.hardBraking.color : undefined }}
+                />
+                <Typography fontWeight={600}>Avisos de riesgo</Typography>
+                <Typography color="textSecondary">
+                  {risks.length} {risks.length === 1 ? 'aviso' : 'avisos'}
+                </Typography>
+                <RiskChips risks={risks} />
+              </div>
+            </AccordionSummary>
+            <AccordionDetails className={classes.details}>
+              {risks.length ? (
+                <RiskTable risks={risks} selectedRisk={selectedRisk} onSelectRisk={onSelectRisk} />
+              ) : (
+                <Typography className={classes.empty} color="textSecondary">
+                  Ningún aviso de riesgo en este periodo.
+                </Typography>
+              )}
+            </AccordionDetails>
+          </Accordion>
         </>
       )}
     </Paper>
@@ -384,6 +583,16 @@ const TachoActivityReportPage = () => {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [selectedRisk, setSelectedRisk] = useState(null);
+
+  const selectSegment = (segment) => {
+    setSelectedRisk(null);
+    setSelected(segment);
+  };
+  const selectRisk = (risk) => {
+    setSelected(null);
+    setSelectedRisk(risk);
+  };
 
   const onShow = useCatchCallback(
     async ({ deviceIds, groupIds, from, to }) => {
@@ -395,24 +604,32 @@ const TachoActivityReportPage = () => {
       });
       setLoading(true);
       setSelected(null);
+      setSelectedRisk(null);
       try {
         const results = await Promise.all(
           [...ids]
             .filter((id) => devices[id])
             .map(async (id) => {
               const query = new URLSearchParams({ deviceId: id, from, to });
-              const response = await fetchOrThrow(`/api/positions?${query.toString()}`, {
-                headers: { Accept: 'application/json' },
-              });
+              const [response, events] = await Promise.all([
+                fetchOrThrow(`/api/positions?${query.toString()}`, {
+                  headers: { Accept: 'application/json' },
+                }),
+                // Si fallan los avisos, el resumen se muestra igual
+                fetchRiskEvents(id, from, to).catch(() => []),
+              ]);
               const positions = await response.json();
+              const deviceName = devices[id].name;
+              const { segments, risks } = attachRisks(
+                buildSegments(positions, to).map((segment) => ({ ...segment, deviceName })),
+                buildRisks(events, positions).map((risk) => ({ ...risk, deviceName })),
+              );
               return {
                 device: devices[id],
                 from,
                 until: Math.min(Date.parse(to), Date.now()),
-                segments: buildSegments(positions, to).map((segment) => ({
-                  ...segment,
-                  deviceName: devices[id].name,
-                })),
+                segments,
+                risks,
               };
             }),
         );
@@ -429,7 +646,7 @@ const TachoActivityReportPage = () => {
     const address = (point) =>
       point ? knownAddress(point) || formatAddress(point, coordinateFormat) : '';
     const sheets = new Map();
-    reports.forEach(({ device, segments }) => {
+    reports.forEach(({ device, segments, risks }) => {
       if (!segments.length) {
         return;
       }
@@ -443,20 +660,48 @@ const TachoActivityReportPage = () => {
           Minutos: Math.round(segment.duration / 60000),
           'Ubicación inicio': address(segment.startPoint),
           'Ubicación fin': segment.key === 'driving' ? address(segment.endPoint) : '',
+          'Avisos de riesgo': describeRiskCounts(segment.risks),
         })),
       );
+      if (risks.length) {
+        sheets.set(
+          `Avisos ${device.name}`.slice(0, 31),
+          risks.map((risk) => ({
+            Hora: formatRiskMoment(risk.time),
+            'Tipo de aviso': RISK_TYPES[risk.kind].label,
+            Detalle: risk.detail,
+            Tramo: risk.segment ? stateLabel(risk.segment) : 'Fuera de tramo',
+            'Inicio del tramo': risk.segment ? formatMoment(risk.segment.start) : '',
+            Ubicación: address(risk.position),
+          })),
+        );
+      }
     });
     await exportExcel('Actividad del tacógrafo', 'actividad-tacografo.xlsx', sheets, theme);
   });
 
   const allSegments = useMemo(() => reports.flatMap((report) => report.segments), [reports]);
+  const allRisks = useMemo(() => reports.flatMap((report) => report.risks), [reports]);
 
   const markers = useMemo(() => {
     const showDevice = reports.length > 1;
-    return selected
-      ? segmentMarkers(selected, true, showDevice)
-      : allSegments.flatMap((segment) => segmentMarkers(segment, false, showDevice));
-  }, [selected, allSegments, reports.length]);
+    if (selectedRisk) {
+      return [
+        ...(selectedRisk.segment ? segmentMarkers(selectedRisk.segment, false, showDevice) : []),
+        ...riskMarkers([selectedRisk], showDevice),
+      ];
+    }
+    if (selected) {
+      return [
+        ...segmentMarkers(selected, true, showDevice),
+        ...riskMarkers(selected.risks || [], showDevice),
+      ];
+    }
+    return [
+      ...allSegments.flatMap((segment) => segmentMarkers(segment, false, showDevice)),
+      ...riskMarkers(allRisks, showDevice),
+    ];
+  }, [selected, selectedRisk, allSegments, allRisks, reports.length]);
 
   const route = useMemo(
     () =>
@@ -467,6 +712,18 @@ const TachoActivityReportPage = () => {
         : null,
     [selected],
   );
+
+  // Aviso seleccionado: encuadre de unos 500 m alrededor del punto
+  const riskArea = useMemo(() => {
+    if (!selectedRisk?.position) {
+      return null;
+    }
+    const { latitude, longitude } = selectedRisk.position;
+    return [
+      [longitude - 0.003, latitude - 0.002],
+      [longitude + 0.003, latitude + 0.002],
+    ];
+  }, [selectedRisk]);
 
   const cameraPoints = useMemo(() => {
     if (route) {
@@ -487,16 +744,17 @@ const TachoActivityReportPage = () => {
                 <MapGeofence />
                 {route && <MapRoutePath positions={route} />}
                 <MapStatePoints markers={markers} />
-                {cameraPoints && <MapCamera positions={cameraPoints} />}
+                {riskArea && <MapCamera coordinates={riskArea} />}
+                {!riskArea && cameraPoints && <MapCamera positions={cameraPoints} />}
               </MapView>
               <MapScale />
               <div className={classes.mapToolbar}>
-                {selected && (
+                {(selected || selectedRisk) && (
                   <Button
                     size="small"
                     variant="contained"
                     color="inherit"
-                    onClick={() => setSelected(null)}
+                    onClick={() => selectSegment(null)}
                   >
                     Ver todos los puntos
                   </Button>
@@ -534,7 +792,9 @@ const TachoActivityReportPage = () => {
                   key={report.device.id}
                   report={report}
                   selected={selected}
-                  onSelect={setSelected}
+                  onSelect={selectSegment}
+                  selectedRisk={selectedRisk}
+                  onSelectRisk={selectRisk}
                 />
               ))}
             </div>
