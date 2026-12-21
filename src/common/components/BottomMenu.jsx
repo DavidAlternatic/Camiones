@@ -41,6 +41,9 @@ const BottomMenu = () => {
     if (location.pathname === `/settings/user/${user.id}`) {
       return 'account';
     }
+    if (readonly && location.pathname.startsWith('/settings')) {
+      return 'readonlyAccount';
+    }
     if (location.pathname.startsWith('/settings')) {
       return 'settings';
     }
@@ -117,6 +120,9 @@ const BottomMenu = () => {
       case 'account':
         setAnchorEl(event.currentTarget);
         break;
+      case 'readonlyAccount':
+        navigate('/settings/preferences?menu=true');
+        break;
       case 'logout':
         handleLogout();
         break;
@@ -151,13 +157,22 @@ const BottomMenu = () => {
             value="settings"
           />
         )}
-        {readonly ? (
+        {readonly && (
+          // Usuarios de solo lectura: acceso únicamente a su cuenta (token de acceso)
+          <BottomNavigationAction
+            label={t('settingsUser')}
+            icon={<PersonIcon />}
+            value="readonlyAccount"
+          />
+        )}
+        {readonly && (
           <BottomNavigationAction
             label={t('loginLogout')}
             icon={<ExitToAppIcon />}
             value="logout"
           />
-        ) : (
+        )}
+        {!readonly && (
           <BottomNavigationAction label={t('settingsUser')} icon={<PersonIcon />} value="account" />
         )}
       </BottomNavigation>
