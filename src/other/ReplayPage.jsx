@@ -282,7 +282,12 @@ const ReplayPage = () => {
           fetchRiskEvents(deviceId, from, to).catch(() => []),
         ]);
         setIndex(0);
-        const positions = await response.json();
+        // Las posiciones en 0,0 (equipo arrancando sin GPS) no se pueden borrar
+        // del histórico (bloqueo CAE), así que se ocultan aquí para que la ruta
+        // no salte al golfo de Guinea.
+        const positions = (await response.json()).filter(
+          (position) => position.latitude !== 0 || position.longitude !== 0,
+        );
         setEvents(events);
         setPositions(positions);
         if (!positions.length) {
