@@ -32,6 +32,7 @@ import PageLayout from '../common/components/PageLayout';
 import TableShimmer from '../common/components/TableShimmer';
 import useReportStyles from './common/useReportStyles';
 import {
+  GPS_STATES,
   MAIN_STATES,
   TACHO_STATES,
   buildSegments,
@@ -413,7 +414,12 @@ const DeviceSummary = ({ report, selected, onSelect, selectedRisk, onSelectRisk 
   const { device, segments, risks, from, until } = report;
   const { totals, total } = useMemo(() => summarizeSegments(segments), [segments]);
 
-  const states = MAIN_STATES.concat(totals.available.count ? ['available'] : []);
+  // Sin tacógrafo (furgonetas): conducción, motor encendido parado y aparcado
+  const gpsOnly =
+    segments.length > 0 && segments.every((segment) => GPS_STATES.includes(segment.key));
+  const states = gpsOnly
+    ? GPS_STATES
+    : MAIN_STATES.concat(totals.available.count ? ['available'] : []);
   const [expanded, setExpanded] = useState(() => new Set(['driving']));
   const toggle = (key) =>
     setExpanded((current) => {
@@ -433,11 +439,12 @@ const DeviceSummary = ({ report, selected, onSelect, selectedRisk, onSelectRisk 
         <Typography variant="body2" color="textSecondary">
           {formatMoment(from)} – {formatMoment(until)}
           {total > 0 && ` · ${formatDuration(total)} registradas`}
+          {gpsOnly && ' · sin tacógrafo: estados calculados con el contacto y el GPS'}
         </Typography>
       </div>
       {!segments.length ? (
         <Typography className={classes.empty} color="textSecondary">
-          Sin datos del tacógrafo en este periodo.
+          Sin datos de actividad en este periodo.
         </Typography>
       ) : (
         <>

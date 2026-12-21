@@ -30,10 +30,36 @@ export const TACHO_STATES = {
     color: '#64748b',
     marker: 'marker-square-neutral',
   },
+  // Estados de vehículos sin tacógrafo (p. ej. furgonetas con FMC003): se
+  // calculan con el contacto y el movimiento del GPS.
+  idle: {
+    label: 'Parado con motor encendido',
+    color: '#ca8a04',
+    marker: 'marker-square-warning',
+  },
+  parked: {
+    label: 'Aparcado',
+    color: '#64748b',
+    marker: 'marker-square-neutral',
+  },
 };
 
 // Los tres estados que se resumen siempre; "Disponible" solo aparece si hay tiempo en él
 export const MAIN_STATES = ['driving', 'rest', 'work'];
+
+// Estados que se resumen para un vehículo sin datos de tacógrafo
+export const GPS_STATES = ['driving', 'idle', 'parked'];
+
+// Un vehículo sin tacógrafo no envía ninguna posición con io184/io187
+export const hasTachoData = (positions) =>
+  positions.some((position) => {
+    const attributes = position.attributes || {};
+    return attributes[IO_STATE] != null || attributes[IO_CARD] != null;
+  });
+
+// Velocidad (en nudos, como la guarda Traccar) a partir de la que se
+// considera que el vehículo se mueve si el equipo no envía "motion"
+const MOVING_SPEED_KNOTS = 3;
 
 // Igual que en la línea temporal: los tramos de menos de 1 minuto son
 // ruido del CAN y se absorben en el tramo anterior.
@@ -52,6 +78,24 @@ const stateOf = (position) => {
   return { key: STATE_KEYS[Number(state)] ?? 'rest', noCard: false };
 };
 
+// Sin tacógrafo: contacto + movimiento. Las posiciones 0,0 (sin GPS) se
+// descartan para que no aparezcan tramos en mitad del océano.
+const gpsStateOf = (position) => {
+  if (!position.latitude && !position.longitude) {
+    return null;
+  }
+  const attributes = position.attributes || {};
+  const { ignition, motion } = attributes;
+  if (ignition == null) {
+    return null;
+  }
+  if (!ignition) {
+    return { key: 'parked', noCard: false };
+  }
+  const moving = motion != null ? Boolean(motion) : position.speed > MOVING_SPEED_KNOTS;
+  return { key: moving ? 'driving' : 'idle', noCard: false };
+};
+
 // Agrupa las posiciones en tramos consecutivos del mismo estado. Cada
 // tramo guarda la posición donde empezó y la posición donde cambió al
 // siguiente estado (para conducción: origen y destino).
@@ -59,9 +103,11 @@ export const buildSegments = (positions, toTime) => {
   const now = Date.now();
   const limit = Math.min(dayjs(toTime).valueOf(), now);
 
+  const stateFn = hasTachoData(positions) ? stateOf : gpsStateOf;
+
   const raw = [];
   positions.forEach((position) => {
-    const state = stateOf(position);
+    const state = stateFn(position);
     if (!state) {
       return;
     }
