@@ -96,6 +96,20 @@ const MainPage = () => {
 
   const onEventsClick = useCallback(() => setEventsOpen(true), [setEventsOpen]);
 
+  // El popup del tacógrafo (index.html) lee de aquí qué camión está
+  // seleccionado, en vez de adivinarlo por el texto de la pantalla.
+  useEffect(() => {
+    document.documentElement.dataset.selectedDeviceId = selectedDeviceId ?? '';
+    window.dispatchEvent(new Event('traccar-selected-device'));
+  }, [selectedDeviceId]);
+  useEffect(
+    () => () => {
+      delete document.documentElement.dataset.selectedDeviceId;
+      window.dispatchEvent(new Event('traccar-selected-device'));
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!desktop && mapOnSelect && selectedDeviceId) {
       setDevicesOpen(false);
