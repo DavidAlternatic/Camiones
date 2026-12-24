@@ -67,6 +67,8 @@
       .tp-act.rest      { background:rgba(22,163,74,.14);  color:#16a34a; }
       .tp-act.work      { background:rgba(217,119,6,.16);  color:#c2620a; }
       .tp-act.available { background:rgba(100,116,139,.16);color:#475569; }
+      .tp-act.idle      { background:rgba(202,138,4,.16);  color:#a16207; }
+      .tp-act.parked    { background:rgba(198,40,40,.12);  color:#c62828; }
       .tp-act.nocard    { background:rgba(100,116,139,.14);color:#64748b; }
       .tp-close {
         background:none; border:none; color:#64748b; cursor:pointer;
@@ -236,6 +238,12 @@
       .tl-driving   { background-color: #2563eb; }
       .tl-work      { background-color: #d97706; }
       .tl-available { background-color: #94a3b8; }
+      .tl-idle      { background-color: #ca8a04; }
+      .tl-parked    { background-color: #c62828; }
+      /* Leyenda: estados de camión o de vehículo sin tacógrafo */
+      #tacho-tl .lg-veh, #tacho-tl.veh .lg-truck { display: none; }
+      #tacho-tl.veh .lg-veh { display: inline; }
+      #tacho-popup.veh .tp-driver { display: none; }
       .tl-ticks { position: relative; height: 15px; font-size: 10px; color: #64748b; }
       .tl-ticks span { position: absolute; top: 2px; transform: translateX(-50%); }
       .tl-ticks span:first-child { transform: none; }
@@ -393,17 +401,17 @@
 
         <!-- Tacógrafo -->
         <div class="tp-section">
-          <div class="tp-sec-lbl">Tacógrafo · CE 561/2006</div>
+          <div class="tp-sec-lbl" id="tp-times-lbl">Tacógrafo · CE 561/2006</div>
           <div class="tp-row">
             <span class="tp-lbl">Tiempo conducido hoy</span>
             <span class="tp-val" id="tp-drive-today">—</span>
           </div>
           <div class="tp-row">
-            <span class="tp-lbl">Tiempo descansado hoy</span>
+            <span class="tp-lbl" id="tp-rest-lbl">Tiempo descansado hoy</span>
             <span class="tp-val" id="tp-rest-today">—</span>
           </div>
           <div class="tp-row">
-            <span class="tp-lbl">Tiempo carga/descarga hoy</span>
+            <span class="tp-lbl" id="tp-work-lbl">Tiempo carga/descarga hoy</span>
             <span class="tp-val" id="tp-work-today">—</span>
           </div>
           <div class="tp-row">
@@ -461,9 +469,11 @@
         <span class="tl-title">Actividad de hoy</span>
         <span class="tl-legend">
           <span><i class="tl-driving"></i>Conducción</span>
-          <span><i class="tl-rest"></i>Descanso</span>
-          <span><i class="tl-work"></i>Trabajo</span>
-          <span><i class="tl-available"></i>Disponible</span>
+          <span class="lg-truck"><i class="tl-rest"></i>Descanso</span>
+          <span class="lg-truck"><i class="tl-work"></i>Trabajo</span>
+          <span class="lg-truck"><i class="tl-available"></i>Disponible</span>
+          <span class="lg-veh"><i class="tl-idle"></i>Parado con contacto</span>
+          <span class="lg-veh"><i class="tl-parked"></i>Parado sin contacto</span>
         </span>
       </div>
       <div class="tl-track" id="tl-track"></div>
@@ -637,6 +647,19 @@
         restMin:      'io10534', // Remaining Driving Time Of Current Week
       };
 
+      // ── Vehículos sin tacógrafo (furgonetas con FMC003) ─────────
+      // OJO: misma regla que src/common/util/vehicleState.js (allí está
+      // explicada). Si cambias una, cambia la otra.
+      const VEH = {
+        driving: 'Conduciendo', idle: 'Parado con contacto', parked: 'Parado sin contacto',
+      };
+      function vehicleState(p) {
+        const a = p?.attributes || {};
+        if (a.ignition == null || a.io184 != null || a.io187 != null || a.io71 != null) return null;
+        if (!a.ignition) return 'parked';
+        return p.speed * 1.852 >= 5 ? 'driving' : 'idle';
+      }
+
       // Decodifica el ID de conductor (tarjeta) desde MSB+LSB (ASCII, 16 bytes)
       function decodeDriverId(msb, lsb) {
         if (msb == null && lsb == null) return null;
@@ -669,7 +692,8 @@
         d.setDate(d.getDate() - ((d.getDay() + 6) % 7));   // lunes
         return d.getTime();
       }
-      // t = hora, s = io184, c = io187 (tarjeta), la/lo = coordenadas
+      // t = hora, s = io184, c = io187 (tarjeta), la/lo = coordenadas,
+      // v = estado si el vehículo no tiene tacógrafo
       function toPoint(p) {
         const s = p.attributes?.[IO.workState];
         const c = p.attributes?.[IO.cardPresent];
@@ -677,11 +701,12 @@
           t: new Date(p.fixTime).getTime(),
           s: s != null ? Number(s) : null,
           c: c != null ? Number(c) : null,
+          v: p.latitude || p.longitude ? vehicleState(p) : null,
           la: p.latitude, lo: p.longitude,
         };
       }
       // Útil para la línea temporal: con estado o sin tarjeta
-      function usefulPoint(p) { return p.s != null || p.c === 0; }
+      function usefulPoint(p) { return p.s != null || p.c === 0 || p.v != null; }
 
       function appendHistory(p) {
         const h = T.hist[p.deviceId];
@@ -753,6 +778,21 @@
         return r;
       }
 
+      // Lo mismo para un vehículo sin tacógrafo: tiempos en segundos
+      function vehicleStats(pts) {
+        pts = pts.filter(p => p.v != null);
+        const now = Date.now(), day = startOfToday(), week = startOfWeek();
+        const r = { today: { driving: 0, idle: 0, parked: 0 }, driveWeek: 0, routeStart: null };
+        pts.forEach(({ t, v }, i) => {
+          const end = i + 1 < pts.length ? pts[i + 1].t : now;
+          r.today[v] += Math.max(0, end - Math.max(t, day)) / 1000;
+          if (v !== 'driving') return;
+          r.driveWeek += Math.max(0, end - Math.max(t, week)) / 1000;
+          if (r.routeStart == null && t >= day) r.routeStart = t;
+        });
+        return r;
+      }
+
       // ── Línea temporal de actividad (barra inferior) ───────────
       // Agrupa el histórico en tramos consecutivos del mismo estado.
       // Sin tarjeta cuenta como descanso (verde), pero se marca aparte
@@ -763,12 +803,15 @@
         driving:   { label: 'Conducción', color: '#2563eb' },
         work:      { label: 'Trabajo',    color: '#d97706' },
         available: { label: 'Disponible', color: '#94a3b8' },
+        idle:      { label: VEH.idle,     color: '#ca8a04' },
+        parked:    { label: VEH.parked,   color: '#c62828' },
       };
       // Tramos más cortos que esto no se dibujan aparte: se absorben en el
       // tramo anterior y se listan en su resumen como "cambios breves".
       const TL_MIN_MS = 60000;
 
       function tlKind(p) {
+        if (p.v) return { k: p.v, nocard: false };
         if (p.c === 0) return { k: 'rest', nocard: true };
         return { k: ['rest','available','work','driving'][p.s] ?? 'rest', nocard: false };
       }
@@ -857,6 +900,7 @@
         const ticks = tlQ('#tl-ticks');
         if (!track) return;
         loadHistory(id);
+        TL_EL.classList.toggle('veh', !!vehicleState(T.posData[id]));
 
         const h = T.hist[id];
         if (!h?.ok) {
@@ -953,7 +997,7 @@
           ${rows}
           ${g.open
             ? `<div class="tl-sum-live"><span class="tp-dot"></span>
-                 Tramo aún en curso: el camión sigue en ${meta.label.toLowerCase()} desde las ${esc(fmtStart(g.start))}</div>`
+                 Tramo aún en curso: el vehículo sigue${VEH[g.k] && g.k !== 'driving' ? '' : ' en'} ${meta.label.toLowerCase()} desde las ${esc(fmtStart(g.start))}</div>`
             : '<div class="tl-sum-foot"></div>'}`;
         box.hidden = false;
 
@@ -1041,8 +1085,16 @@
 
         // ── Header ──
         set('tp-plate', dev.name);
+        const veh   = vehicleState(pos);   // null = camión
+        document.getElementById('tacho-popup').classList.toggle('veh', !!veh);
+        set('tp-times-lbl', veh ? 'Actividad · contacto y GPS' : 'Tacógrafo · CE 561/2006');
+        set('tp-rest-lbl',  veh ? 'Parado sin contacto hoy'    : 'Tiempo descansado hoy');
+        set('tp-work-lbl',  veh ? 'Parado con contacto hoy'    : 'Tiempo carga/descarga hoy');
         const actEl = document.getElementById('tp-act');
-        if (act != null) {
+        if (veh) {
+          actEl.textContent = VEH[veh];
+          actEl.className   = `tp-act ${veh}`;
+        } else if (act != null) {
           actEl.textContent = actLabel(act);
           actEl.className   = `tp-act ${actKey(act)}`;
         } else {
@@ -1099,7 +1151,14 @@
         // ── Tiempos del día / semana (desde el histórico de io184) ──
         loadHistory(id);
         const h = T.hist[id];
-        if (h?.ok) {
+        if (h?.ok && veh) {
+          const st = vehicleStats(h.pts);
+          set('tp-start', fmtHour(st.routeStart));
+          setVal('tp-drive-today', fmt(st.today.driving), '');
+          setVal('tp-rest-today',  fmt(st.today.parked),  '');
+          setVal('tp-work-today',  fmt(st.today.idle),    '');
+          setVal('tp-drive-week',  fmt(st.driveWeek),     '');
+        } else if (h?.ok) {
           const st = tachoStats(h.pts);
           set('tp-start', fmtHour(st.routeStart));
           setVal('tp-drive-today', fmt(st.driveToday), '');

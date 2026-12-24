@@ -27,6 +27,7 @@ import PositionValue from '../common/components/PositionValue';
 import AddressValue from '../common/components/AddressValue';
 import usePositionAttributes from '../common/attributes/usePositionAttributes';
 import BackIcon from '../common/components/BackIcon';
+import { vehicleState } from '../common/util/vehicleState';
 import fetchOrThrow from '../common/util/fetchOrThrow';
 import { useAttributePreference } from '../common/util/preferences';
 import {
@@ -85,10 +86,17 @@ const activities = {
   3: { label: 'Conduciendo', color: 'primary' },
 };
 
-const readActivity = (attributes) => {
-  const state = attributes?.io184;
+// Vehiculos sin tacografo: contacto y velocidad
+const vehicleActivities = {
+  driving: { label: 'Conduciendo', color: 'primary' },
+  idle: { label: 'Parado con contacto', color: 'warning' },
+  parked: { label: 'Parado sin contacto', color: 'error' },
+};
+
+const readActivity = (position) => {
+  const state = position?.attributes?.io184;
   if (state === undefined || state === null || state === '') {
-    return null;
+    return vehicleActivities[vehicleState(position)] ?? null;
   }
   return activities[Number(state)] ?? null;
 };
@@ -182,7 +190,8 @@ const PositionPage = () => {
   });
 
   const attributes = item?.attributes ?? {};
-  const activity = readActivity(attributes);
+  const activity = readActivity(item);
+  const withoutTacho = Boolean(vehicleState(item));
 
   // Marca un valor ausente en gris en vez de dejar la fila vacia.
   const orEmpty = (value, formatted) =>
@@ -222,8 +231,8 @@ const PositionPage = () => {
               <Paper className={classes.section}>
                 <div id="tacho-tl-slot" data-device-id={item.deviceId} />
               </Paper>
-              <Section title="Estado del camión">
-                <Row label="Actividad del conductor">
+              <Section title={withoutTacho ? 'Estado del vehículo' : 'Estado del camión'}>
+                <Row label={withoutTacho ? 'Estado' : 'Actividad del conductor'}>
                   {activity ? (
                     activity.label
                   ) : (
@@ -236,7 +245,9 @@ const PositionPage = () => {
                 {/* Se deduce de la velocidad GPS. Ni motion ni io187 sirven: ambos
                     marcan movimiento con el camion parado. */}
                 <Row label="¿Está circulando?">
-                  {item.speed > 0 ? 'Sí, en marcha' : 'No, está parado'}
+                  {(withoutTacho ? vehicleState(item) === 'driving' : item.speed > 0)
+                    ? 'Sí, en marcha'
+                    : 'No, está parado'}
                 </Row>
                 <Row label="Contacto">
                   {orEmpty(attributes.ignition, attributes.ignition ? 'Puesto' : 'Quitado')}

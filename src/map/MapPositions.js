@@ -7,6 +7,7 @@ import { formatTime } from '../common/util/formatter';
 import { mapIconKey } from './core/preloadImages';
 import { useAttributePreference } from '../common/util/preferences';
 import { useCatchCallback } from '../reactHelper';
+import { vehicleState } from '../common/util/vehicleState';
 import { findFonts, fromMapCoordinates, toMapCoordinates } from './core/mapUtil';
 // Estado de actividad del conductor (io184, Driver 1 Working State):
 //   0 = Descansando, 1 = Disponible, 2 = Trabajando, 3 = Conduciendo
@@ -15,13 +16,22 @@ import { findFonts, fromMapCoordinates, toMapCoordinates } from './core/mapUtil'
 //   flecha azul      -> conduciendo, rota segun el rumbo
 //   cuadrado naranja -> trabajando
 //   cuadrado verde   -> descansando o disponible
-//   cuadrado gris    -> sin io184 (equipo sin tacografo o sin tarjeta)
+//   cuadrado gris    -> sin io184 (camion sin datos del tacografo)
+// Vehiculos sin tacografo (furgonetas), segun contacto y velocidad:
+//   flecha azul       -> circulando
+//   cuadrado amarillo -> parado con contacto
+//   cuadrado rojo     -> parado sin contacto
+const vehicleMarkers = {
+  driving: { shape: 'arrow', color: 'driving' },
+  idle: { shape: 'square', color: 'warning' },
+  parked: { shape: 'square', color: 'error' },
+};
 const motionMarker = (position) => {
   const state = position.attributes?.io184;
   // Sin el atributo no se afirma nada del estado. Se comprueba aparte porque
   // Number(null) es 0, que se confundiria con "Descansando".
   if (state === undefined || state === null || state === '') {
-    return { shape: 'square', color: 'neutral' };
+    return vehicleMarkers[vehicleState(position)] ?? { shape: 'square', color: 'neutral' };
   }
   switch (Number(state)) {
     case 3:

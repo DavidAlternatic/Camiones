@@ -414,7 +414,7 @@ const DeviceSummary = ({ report, selected, onSelect, selectedRisk, onSelectRisk 
   const { device, segments, risks, from, until } = report;
   const { totals, total } = useMemo(() => summarizeSegments(segments), [segments]);
 
-  // Sin tacógrafo (furgonetas): conducción, motor encendido parado y aparcado
+  // Sin tacógrafo (furgonetas): conducción, parado con contacto y sin contacto
   const gpsOnly =
     segments.length > 0 && segments.every((segment) => GPS_STATES.includes(segment.key));
   const states = gpsOnly
@@ -439,7 +439,7 @@ const DeviceSummary = ({ report, selected, onSelect, selectedRisk, onSelectRisk 
         <Typography variant="body2" color="textSecondary">
           {formatMoment(from)} – {formatMoment(until)}
           {total > 0 && ` · ${formatDuration(total)} registradas`}
-          {gpsOnly && ' · sin tacógrafo: estados calculados con el contacto y el GPS'}
+          {gpsOnly && ' · sin tacógrafo: estados calculados con el contacto y la velocidad GPS'}
         </Typography>
       </div>
       {!segments.length ? (
